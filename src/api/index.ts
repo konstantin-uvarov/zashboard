@@ -189,30 +189,34 @@ export const updateRuleProviderAPI = (name: string) => {
 }
 
 // CGI bridge for sing-box route rule management
-const getCgiBaseUrl = () => {
+const requestRulesCgi = async (method: 'GET' | 'PUT' | 'POST', path = '') => {
   const backend = activeBackend.value
-  if (!backend) return ''
-  return `${backend.protocol}://${backend.host}/cgi-bin/sing-box-rules-api.sh`
+  if (!backend?.password) throw new Error('CGI requires a Clash API secret')
+
+  const response = await fetch(
+    `${backend.protocol}://${backend.host}/cgi-bin/sing-box-rules-api.sh${path}`,
+    {
+      method,
+      headers: { Authorization: `Bearer ${backend.password}` },
+      credentials: 'omit',
+      redirect: 'error',
+    },
+  )
+  if (!response.ok) throw new Error(`CGI error: ${response.status}`)
+  return response
 }
 
 export const fetchRulesCgiAPI = async (): Promise<{ rules: Rule[] }> => {
-  const response = await fetch(getCgiBaseUrl())
-  if (!response.ok) throw new Error(`CGI error: ${response.status}`)
+  const response = await requestRulesCgi('GET')
   return response.json()
 }
 
 export const toggleRuleCgiAPI = async (uuid: string) => {
-  const response = await fetch(`${getCgiBaseUrl()}/${encodeURIComponent(uuid)}`, {
-    method: 'PUT',
-  })
-  if (!response.ok) throw new Error(`CGI toggle error: ${response.status}`)
+  await requestRulesCgi('PUT', `/${encodeURIComponent(uuid)}`)
 }
 
 export const restartBackendCgiAPI = async () => {
-  const response = await fetch(`${getCgiBaseUrl()}/restart`, {
-    method: 'POST',
-  })
-  if (!response.ok) throw new Error(`CGI restart error: ${response.status}`)
+  await requestRulesCgi('POST', '/restart')
 }
 
 export const blockConnectionByIdAPI = (id: string) => {
