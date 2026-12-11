@@ -64,6 +64,35 @@ export const isCoreUpdateAvailable = ref(false)
 export const fetchVersionAPI = () => {
   return axios.get<{ version: string }>('/version')
 }
+let backendVersionRequest: { backend: Backend; promise: Promise<string | undefined> } | undefined
+
+export const getBackendVersion = () => {
+  const backend = activeBackend.value
+  if (!backend) {
+    backendVersionRequest = undefined
+    version.value = undefined
+    return
+  }
+  if (backendVersionRequest?.backend === backend) return backendVersionRequest.promise
+
+  version.value = undefined
+  const promise: Promise<string | undefined> = fetchVersionAPI()
+    .then(
+      ({ data }) => data?.version || undefined,
+      () => undefined,
+    )
+    .then((detectedVersion) => {
+      if (backendVersionRequest?.promise === promise && activeBackend.value === backend) {
+        version.value = detectedVersion
+        if (!detectedVersion) backendVersionRequest = undefined
+      }
+      return detectedVersion
+    })
+
+  backendVersionRequest = { backend, promise }
+  return promise
+}
+
 export const isSingBox = computed(() => version.value?.includes('sing-box'))
 export const mihomo = computed<[MIHOMO, string] | undefined>(() => {
   if (isSingBox.value) return undefined
@@ -85,18 +114,14 @@ export const zashboardVersion = ref(__APP_VERSION__)
 
 watch(
   activeBackend,
-  async (val) => {
-    if (val) {
-      const { data } = await fetchVersionAPI()
+  async (backend) => {
+    const detectedVersion = await getBackendVersion()
+    if (!detectedVersion || activeBackend.value !== backend) return
+    if (isSingBox.value || !checkUpgradeCore.value || backend?.disableUpgradeCore) return
 
-      version.value = data?.version || ''
-      if (isSingBox.value || !checkUpgradeCore.value || activeBackend.value?.disableUpgradeCore)
-        return
-      isCoreUpdateAvailable.value = await fetchBackendUpdateAvailableAPI()
-
-      if (isCoreUpdateAvailable.value && autoUpgradeCore.value) {
-        upgradeCoreAPI('auto')
-      }
+    isCoreUpdateAvailable.value = await fetchBackendUpdateAvailableAPI()
+    if (activeBackend.value === backend && isCoreUpdateAvailable.value && autoUpgradeCore.value) {
+      upgradeCoreAPI('auto')
     }
   },
   { immediate: true },
@@ -189,30 +214,34 @@ export const updateRuleProviderAPI = (name: string) => {
 }
 
 // CGI bridge for sing-box route rule management
-const getCgiBaseUrl = () => {
+const requestRulesCgi = async (method: 'GET' | 'PUT' | 'POST', path = '') => {
   const backend = activeBackend.value
-  if (!backend) return ''
-  return `${backend.protocol}://${backend.host}/cgi-bin/sing-box-rules-api.sh`
+  if (!backend?.password) throw new Error('CGI requires a Clash API secret')
+
+  const response = await fetch(
+    `${backend.protocol}://${backend.host}/cgi-bin/sing-box-rules-api.sh${path}`,
+    {
+      method,
+      headers: { Authorization: `Bearer ${backend.password}` },
+      credentials: 'omit',
+      redirect: 'error',
+    },
+  )
+  if (!response.ok) throw new Error(`CGI error: ${response.status}`)
+  return response
 }
 
 export const fetchRulesCgiAPI = async (): Promise<{ rules: Rule[] }> => {
-  const response = await fetch(getCgiBaseUrl())
-  if (!response.ok) throw new Error(`CGI error: ${response.status}`)
+  const response = await requestRulesCgi('GET')
   return response.json()
 }
 
 export const toggleRuleCgiAPI = async (uuid: string) => {
-  const response = await fetch(`${getCgiBaseUrl()}/${encodeURIComponent(uuid)}`, {
-    method: 'PUT',
-  })
-  if (!response.ok) throw new Error(`CGI toggle error: ${response.status}`)
+  await requestRulesCgi('PUT', `/${encodeURIComponent(uuid)}`)
 }
 
 export const restartBackendCgiAPI = async () => {
-  const response = await fetch(`${getCgiBaseUrl()}/restart`, {
-    method: 'POST',
-  })
-  if (!response.ok) throw new Error(`CGI restart error: ${response.status}`)
+  await requestRulesCgi('POST', '/restart')
 }
 
 export const blockConnectionByIdAPI = (id: string) => {
